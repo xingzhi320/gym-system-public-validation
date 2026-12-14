@@ -16,9 +16,9 @@ permissions:
   actions: read
 
 env:
-  SOURCE_URL: https://aka.doubaocdn.com/s/J9LCScQT74
-  SOURCE_SHA256: 867C0FBCA4A3032DAA5E14C3EEA32E3E23A2C59353734C62AC37981A0B6498A4
-  SOURCE_BYTES: '85248151'
+  SOURCE_URL: https://aka.doubaocdn.com/s/jVAaZaOYdX
+  SOURCE_SHA256: 278F13BEC259B6711E0A7F47C9E4B88E1D8773388161F8B8C2ED4EF3870180C4
+  SOURCE_BYTES: '85248172'
 
 jobs:
   validate:
@@ -132,7 +132,7 @@ jobs:
               'nativeIntelHardwareValidated': platform == 'macos-x64' and passed,
               'dynamicValidation': validation,
               'artifact': artifact,
-              'notes': 'Native Intel GitHub-hosted macos-15-intel runner; no Rosetta emulation.' if platform == 'macos-x64' else 'Native Apple Silicon GitHub-hosted runner.'
+              'notes': 'Native Intel GitHub-hosted macOS-15-intel runner; no Rosetta emulation.' if platform == 'macos-x64' else 'Native Apple Silicon GitHub-hosted runner.'
           }
           pathlib.Path(f'{platform}-summary.json').write_text(json.dumps(result, indent=2, ensure_ascii=False))
           PY
