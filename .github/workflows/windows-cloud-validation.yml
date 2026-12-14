@@ -12,10 +12,10 @@ permissions:
   contents: write
 
 env:
-  INSTALLER_URL: https://aka.doubaocdn.com/s/mFRvIAGu9Y
-  INSTALLER_SHA256: FCB0307D34A4FBE2512FEF5E4783A921A279397B5441FF052821330E85DB9B99
-  VALIDATOR_URL: https://aka.doubaocdn.com/s/u3F9yXhgR1
-  VALIDATOR_SHA256: DA9A69CE19F8895199BCDC9F8FE17AE64A54CEB6ADA7859A3E4A6D6FA7955F50
+  INSTALLER_URL: https://aka.doubaocdn.com/s/uUUmhgJw2n
+  INSTALLER_SHA256: CD7347A89512D681857FABB9FD1CE3CAE444F8B660CF118AAE66F7E7C727314C
+  VALIDATOR_URL: https://aka.doubaocdn.com/s/YTvBDUMJAc
+  VALIDATOR_SHA256: 0C9CDA16B4F35A91C3C4E5F61ECBD4FE299D25B2267BEC6F70970A26B0088F22
 
 jobs:
   validate:
@@ -154,9 +154,9 @@ jobs:
             evidence/**/install.log
             evidence/**/setup.log
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 30
 
-      - name: Publish private validation release
+      - name: Publish public validation release
         if: always()
         shell: pwsh
         env:
