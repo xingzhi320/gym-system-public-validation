@@ -137,15 +137,37 @@ jobs:
           result = {
               'pass': passed,
               'jobStatus': os.environ['JOB_STATUS'],
-              'platform': os.environ['PLATFORM'],
+              'platform': platform,
               'executionMode': os.environ['EXECUTION_MODE'],
               'nativeIntelHardwareValidated': platform == 'macos-x64' and passed,
               'dynamicValidation': validation,
               'artifact': artifact,
-              'notes': 'Native Intel GitHub-hosted macOS-15-intel runner; no Rosetta emulation.' if platform == 'macos-x64' else 'Native Apple Silicon GitHub-hosted runner.'
+              'notes': 'Native Intel GitHub-hosted macos-15-intel runner; no Rosetta emulation.' if platform == 'macos-x64' else 'Native Apple Silicon GitHub-hosted runner.'
           }
           pathlib.Path(f'{platform}-summary.json').write_text(json.dumps(result, indent=2, ensure_ascii=False))
           PY
+          if [[ "$JOB_STATUS" == "success" ]]; then
+            if grep -Fq 'unbound variable' "$PLATFORM-build-validation.log"; then
+              printf '::error title=%s::unbound variable remains in validation log\n' "$PLATFORM"
+              exit 1
+            fi
+            python3 - "$PLATFORM" <<'PY_NOTICE'
+          import json, pathlib, sys
+          platform = sys.argv[1]
+          result = json.loads(pathlib.Path(f'{platform}-summary.json').read_text())
+          validation = result.get('dynamicValidation') or {}
+          notice = {
+              'platform': platform,
+              'pass': result['pass'],
+              'checksPassed': validation.get('checksPassed'),
+              'expectedChecks': validation.get('expectedChecks'),
+              'exitCode': validation.get('exitCode'),
+              'finishedAt': validation.get('finishedAt'),
+              'artifact': result.get('artifact')
+          }
+          print(f"::notice title={platform} final result::{json.dumps(notice, separators=(',', ':'))}")
+          PY_NOTICE
+          fi
 
       - name: Upload Actions artifacts
         if: always()
@@ -288,6 +310,15 @@ jobs:
           }
           pathlib.Path(f"macos-universal-{os.environ['EXPECTED_ARCH']}-summary.json").write_text(json.dumps(result, indent=2))
           PY
+          if [[ "$JOB_STATUS" == "success" ]]; then
+            grep -Fq 'UNIVERSAL_ONE_CLICK_INSTALL=PASS' "universal-$EXPECTED_ARCH-test.log"
+            python3 - "$EXPECTED_ARCH" <<'PY_NOTICE'
+          import json, pathlib, sys
+          arch = sys.argv[1]
+          result = json.loads(pathlib.Path(f'macos-universal-{arch}-summary.json').read_text())
+          print(f"::notice title=Universal {arch} final result::{json.dumps(result, separators=(',', ':'))}")
+          PY_NOTICE
+          fi
 
       - name: Upload universal native test evidence
         if: always()
