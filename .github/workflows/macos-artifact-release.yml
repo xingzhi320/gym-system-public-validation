@@ -88,9 +88,14 @@ jobs:
             [IO.File]::WriteAllLines("$PWD/verification-progress.log", $progress, [Text.UTF8Encoding]::new($false))
             $inventory = @(Get-ChildItem -LiteralPath downloaded -Recurse -File -ErrorAction SilentlyContinue | Select-Object FullName,Length)
             [IO.File]::WriteAllText("$PWD/download-inventory.json", ($inventory | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
-            foreach ($line in $progress) {
-              $escaped = $line.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-              Write-Host "::notice title=macOS verification::$escaped"
+            if (Test-Path -LiteralPath "$PWD/release-manifest.json") {
+              $manifestText = (Get-Content -LiteralPath "$PWD/release-manifest.json" -Raw).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Host "::notice title=macOS verified manifest::$manifestText"
+            } else {
+              foreach ($line in $progress) {
+                $escaped = $line.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                Write-Host "::notice title=macOS verification::$escaped"
+              }
             }
           }
 
@@ -103,14 +108,16 @@ jobs:
           try {
             & gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json id 2>$null | Out-Null
             if ($LASTEXITCODE -ne 0) {
-              & gh release create $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --target $env:TARGET_COMMIT --prerelease --title "macOS ARM64 + Intel · offline validation $env:RUN_ID" --notes-file release-notes.md
-              if ($LASTEXITCODE -ne 0) { throw "Release creation failed: $LASTEXITCODE" }
+              $output = @(& gh release create $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --target $env:TARGET_COMMIT --prerelease --title "macOS ARM64 + Intel · offline validation $env:RUN_ID" --notes-file release-notes.md 2>&1)
+              $code = $LASTEXITCODE
+              if ($code -ne 0) { throw "Release creation failed: $code`n$($output | Out-String)" }
             }
             $files = @(Get-ChildItem -LiteralPath downloaded -Recurse -File | ForEach-Object { $_.FullName })
             $files += "$PWD/release-manifest.json"
             foreach ($file in $files) {
-              & gh release upload $env:RELEASE_TAG $file --repo $env:GITHUB_REPOSITORY
-              if ($LASTEXITCODE -ne 0) { throw "Asset upload failed: $file" }
+              $output = @(& gh release upload $env:RELEASE_TAG $file --repo $env:GITHUB_REPOSITORY 2>&1)
+              $code = $LASTEXITCODE
+              if ($code -ne 0) { throw "Asset upload failed: $file`n$($output | Out-String)" }
             }
           } catch {
             $message = ($_ | Out-String).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
