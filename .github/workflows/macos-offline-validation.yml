@@ -8,8 +8,9 @@ on:
       - .github/workflows/macos-offline-validation.yml
   workflow_dispatch:
 
+# Public validation only reads this workflow; packages and reports use Actions Artifacts.
 permissions:
-  contents: write
+  contents: read
 
 env:
   SOURCE_URL: https://aka.doubaocdn.com/s/Pj8KkvZebe
@@ -147,35 +148,4 @@ jobs:
             release/crossplatform/${{ matrix.platform }}/*.dmg
             release/crossplatform/${{ matrix.platform }}/*.sha256
           if-no-files-found: warn
-          retention-days: 7
-
-      - name: Publish validation release
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PLATFORM: ${{ matrix.platform }}
-          EXECUTION_MODE: ${{ matrix.execution_mode }}
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          set -uo pipefail
-          TAG="macos-${PLATFORM}-${GITHUB_SHA::12}"
-          FILES=("$PLATFORM-summary.json")
-          for log in "$PLATFORM-download.log" "$PLATFORM-validation.json" "$PLATFORM-build-validation.log" "$PLATFORM-gui.log"; do
-            [[ ! -f "$log" ]] || FILES+=("$log")
-          done
-          for artifact in "release/crossplatform/$PLATFORM"/*.dmg "release/crossplatform/$PLATFORM"/*.sha256; do
-            [[ ! -f "$artifact" ]] || FILES+=("$artifact")
-          done
-          NOTES="$PLATFORM-release-notes.md"
-          {
-            printf 'Execution mode: %s.\n\n' "$EXECUTION_MODE"
-            printf 'Job status: %s\n\n' "$JOB_STATUS"
-            for log in "$PLATFORM-download.log" "$PLATFORM-build-validation.log" "$PLATFORM-gui.log"; do
-              if [[ -f "$log" ]]; then
-                printf '## %s\n\n```text\n' "$log"
-                tail -c 50000 "$log"
-                printf '\n```\n\n'
-              fi
-            done
-          } > "$NOTES"
-          gh release create "$TAG" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$PLATFORM · $JOB_STATUS" --notes-file "$NOTES"
+          retention-days: 30
