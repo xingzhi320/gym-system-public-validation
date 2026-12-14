@@ -109,6 +109,16 @@ jobs:
           EXECUTION_MODE: ${{ matrix.execution_mode }}
           JOB_STATUS: ${{ job.status }}
         run: |
+          if [[ "$JOB_STATUS" != "success" ]]; then
+            for LOG in "$PLATFORM-build-validation.log" "$PLATFORM-gui.log"; do
+              [[ -f "$LOG" ]] || continue
+              while IFS= read -r line; do
+                line=${line//%/%25}
+                line=${line//$'\r'/%0D}
+                printf '::error title=%s: %s::%s\n' "$PLATFORM" "$LOG" "$line"
+              done < <(tail -n 15 "$LOG")
+            done
+          fi
           python3 - <<'PY'
           import glob, hashlib, json, os, pathlib
           platform = os.environ['PLATFORM']
