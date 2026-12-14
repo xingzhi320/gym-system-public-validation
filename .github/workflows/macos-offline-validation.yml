@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           {
-            curl -fL --retry 4 --retry-delay 3 --connect-timeout 30 "$SOURCE_URL" -o source.tar.gz
+            curl -fL --retry 8 --retry-all-errors --retry-delay 3 --connect-timeout 20 --speed-time 45 --speed-limit 1024 --max-time 900 "$SOURCE_URL" -o source.tar.gz
             printf '%s  %s\n' "$SOURCE_SHA256" source.tar.gz | shasum -a 256 -c -
             test "$(stat -f%z source.tar.gz)" = "$SOURCE_BYTES"
             tar -xzf source.tar.gz
