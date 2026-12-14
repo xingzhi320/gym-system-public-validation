@@ -2,6 +2,10 @@ name: Publish verified macOS validation artifacts
 
 on:
   create:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/macos-artifact-release.yml
   workflow_dispatch:
 
 permissions:
@@ -46,7 +50,7 @@ jobs:
               $progress += "EXPECTED_ARTIFACT=$($summary.artifact | ConvertTo-Json -Compress)"
               if ($summary.pass -ne $true -or $summary.jobStatus -ne 'success') { throw "$platform did not pass native validation" }
               if ($platform -eq 'macos-x64' -and $summary.nativeIntelHardwareValidated -ne $true) { throw 'Intel hardware validation marker is missing' }
-              $dmgs = @(Get-ChildItem -LiteralPath $dirs[0].FullName -File -Filter '*.dmg')
+              $dmgs = @(Get-ChildItem -LiteralPath $dirs[0].FullName -Recurse -File -Filter '*.dmg')
               $progress += "DMGS=$($dmgs.Count): $($dmgs.Name -join ',')"
               if ($dmgs.Count -ne 1) { throw "Expected one DMG for $platform, found $($dmgs.Count)" }
               $actualHash = (Get-FileHash -LiteralPath $dmgs[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
