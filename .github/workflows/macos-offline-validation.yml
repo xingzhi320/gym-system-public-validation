@@ -6,11 +6,14 @@ on:
     branches: [main]
     paths:
       - .github/workflows/macos-offline-validation.yml
+      - gym-system/launcher/crossplatform/resources/MacOS-Universal-Installer.sh
+      - gym-system/launcher/crossplatform/resources/Universal-Installer-Info.plist
   workflow_dispatch:
 
 # Public validation only reads this workflow; packages and reports use Actions Artifacts.
 permissions:
   contents: read
+  actions: read
 
 env:
   SOURCE_URL: https://aka.doubaocdn.com/s/Pj8KkvZebe
@@ -148,4 +151,154 @@ jobs:
             release/crossplatform/${{ matrix.platform }}/*.dmg
             release/crossplatform/${{ matrix.platform }}/*.sha256
           if-no-files-found: warn
+          retention-days: 30
+
+  package-universal:
+    name: Universal one-click installer (${{ matrix.expected_arch }} test)
+    needs: validate
+    if: ${{ success() && (github.event_name != 'create' || startsWith(github.ref_name, 'ci/validate-')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            expected_arch: arm64
+            source_platform: macos-arm64
+          - runner: macos-15-intel
+            expected_arch: x86_64
+            source_platform: macos-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download both native validation artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: macos-*-${{ github.sha }}
+          path: artifacts
+          merge-multiple: false
+
+      - name: Verify native DMGs and assemble universal one-click app
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          root = pathlib.Path('artifacts')
+          sha = os.environ['GITHUB_SHA']
+          for platform in ('macos-arm64', 'macos-x64'):
+              folder = root / f'{platform}-{sha}'
+              summary = json.loads((folder / f'{platform}-summary.json').read_text())
+              assert summary['pass'] is True, summary
+              dmgs = list(folder.rglob('*.dmg'))
+              assert len(dmgs) == 1, dmgs
+              dmg = dmgs[0]
+              digest = hashlib.sha256(dmg.read_bytes()).hexdigest()
+              assert digest == summary['artifact']['sha256'], (digest, summary['artifact'])
+              assert dmg.stat().st_size == summary['artifact']['sizeBytes']
+              print(f"VERIFIED {platform}: {dmg.name}, {dmg.stat().st_size} bytes, {digest}")
+          PY
+          ARM_DMG=$(find "artifacts/macos-arm64-$GITHUB_SHA" -name '*.dmg' -type f | head -n 1)
+          X64_DMG=$(find "artifacts/macos-x64-$GITHUB_SHA" -name '*.dmg' -type f | head -n 1)
+          APP="$PWD/release/crossplatform/macos-universal/GymSystem Installer.app"
+          RESOURCES="$APP/Contents/Resources"
+          mkdir -p "$APP/Contents/MacOS" "$RESOURCES"
+          cp "$ARM_DMG" "$RESOURCES/GymSystem-macOS-arm64-Offline.dmg"
+          cp "$X64_DMG" "$RESOURCES/GymSystem-macOS-x64-Offline.dmg"
+          cp "$GITHUB_WORKSPACE/gym-system/launcher/crossplatform/resources/MacOS-Universal-Installer.sh" "$APP/Contents/MacOS/GymSystemInstaller"
+          cp "$GITHUB_WORKSPACE/gym-system/launcher/crossplatform/resources/Universal-Installer-Info.plist" "$APP/Contents/Info.plist"
+          chmod +x "$APP/Contents/MacOS/GymSystemInstaller"
+          plutil -lint "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+      - name: Execute one-click installer on the native host architecture
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.expected_arch }}
+          SOURCE_PLATFORM: ${{ matrix.source_platform }}
+        run: |
+          set -euo pipefail
+          APP="$PWD/release/crossplatform/macos-universal/GymSystem Installer.app"
+          TEST_ROOT=$(mktemp -d /tmp/gym-universal-test.XXXXXX)
+          export GYM_INSTALL_DEST="$TEST_ROOT/Applications/GymSystem.app"
+          export GYM_DATA_HOME="$TEST_ROOT/Data"
+          export GYM_INSTALLER_NO_OPEN=1
+          export GYM_INSTALLER_QUIET=1
+          {
+            printf 'HOST_ARCH='; uname -m
+            [[ "$(uname -m)" == "$EXPECTED_ARCH" ]]
+            "$APP/Contents/MacOS/GymSystemInstaller"
+            test -d "$GYM_INSTALL_DEST"
+            grep -F "platform=$SOURCE_PLATFORM" "$GYM_INSTALL_DEST/Contents/Resources/app/.gym-system-installation"
+            lipo -info "$GYM_INSTALL_DEST/Contents/Resources/app/runtime/jre/bin/java" | grep -F "$EXPECTED_ARCH"
+            lipo -info "$GYM_INSTALL_DEST/Contents/Resources/app/runtime/node22/bin/node" | grep -F "$EXPECTED_ARCH"
+            "$GYM_INSTALL_DEST/Contents/Resources/app/gym-launcher.sh" diagnose > "$PWD/universal-diagnose.json"
+            python3 -m json.tool "$PWD/universal-diagnose.json" >/dev/null
+            printf 'UNIVERSAL_ONE_CLICK_INSTALL=PASS\n'
+          } 2>&1 | tee "universal-$EXPECTED_ARCH-test.log"
+
+      - name: Create the universal DMG on Apple Silicon
+        if: ${{ success() && matrix.expected_arch == 'arm64' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIST="$PWD/release/crossplatform/macos-universal"
+          DMG="$DIST/GymSystem-macOS-Universal-OneClick.dmg"
+          hdiutil create -volname "卓越体能一键安装" -srcfolder "$DIST/GymSystem Installer.app" -ov -format UDZO "$DMG"
+          shasum -a 256 "$DMG" > "$DMG.sha256"
+          stat -f 'UNIVERSAL_DMG_SIZE_BYTES=%z' "$DMG"
+
+      - name: Collect universal installer result
+        if: always()
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.expected_arch }}
+          SOURCE_PLATFORM: ${{ matrix.source_platform }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          dmg = pathlib.Path('release/crossplatform/macos-universal/GymSystem-macOS-Universal-OneClick.dmg')
+          artifact = None
+          if dmg.exists():
+              h = hashlib.sha256()
+              with dmg.open('rb') as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b''): h.update(chunk)
+              artifact = {'name': dmg.name, 'sizeBytes': dmg.stat().st_size, 'sha256': h.hexdigest()}
+          result = {
+              'pass': os.environ['JOB_STATUS'] == 'success' and pathlib.Path('universal-diagnose.json').exists(),
+              'jobStatus': os.environ['JOB_STATUS'],
+              'hostArchitecture': os.environ['EXPECTED_ARCH'],
+              'selectedPlatform': os.environ['SOURCE_PLATFORM'],
+              'automaticArchitectureSelection': True,
+              'oneClickInstallValidated': os.environ['JOB_STATUS'] == 'success',
+              'artifact': artifact
+          }
+          pathlib.Path(f"macos-universal-{os.environ['EXPECTED_ARCH']}-summary.json").write_text(json.dumps(result, indent=2))
+          PY
+
+      - name: Upload universal native test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal-test-${{ matrix.expected_arch }}-${{ github.sha }}
+          path: |
+            macos-universal-${{ matrix.expected_arch }}-summary.json
+            universal-${{ matrix.expected_arch }}-test.log
+            universal-diagnose.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload universal macOS one-click DMG
+        if: ${{ success() && matrix.expected_arch == 'arm64' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal-${{ github.sha }}
+          path: |
+            release/crossplatform/macos-universal/GymSystem-macOS-Universal-OneClick.dmg
+            release/crossplatform/macos-universal/GymSystem-macOS-Universal-OneClick.dmg.sha256
+            macos-universal-arm64-summary.json
+          if-no-files-found: error
           retention-days: 30
