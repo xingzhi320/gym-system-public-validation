@@ -32,42 +32,75 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $results = @()
-          foreach ($platform in @('macos-arm64', 'macos-x64')) {
-            $dirs = @(Get-ChildItem -LiteralPath downloaded -Directory | Where-Object { $_.Name -like "$platform-*" })
-            if ($dirs.Count -ne 1) { throw "Expected one artifact directory for $platform, found $($dirs.Count)" }
-            $summaryPath = Join-Path $dirs[0].FullName "$platform-summary.json"
-            $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
-            if ($summary.pass -ne $true -or $summary.jobStatus -ne 'success') { throw "$platform did not pass native validation" }
-            if ($platform -eq 'macos-x64' -and $summary.nativeIntelHardwareValidated -ne $true) { throw 'Intel hardware validation marker is missing' }
-            $dmgs = @(Get-ChildItem -LiteralPath $dirs[0].FullName -File -Filter '*.dmg')
-            if ($dmgs.Count -ne 1) { throw "Expected one DMG for $platform, found $($dmgs.Count)" }
-            $actualHash = (Get-FileHash -LiteralPath $dmgs[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            $expectedHash = ([string]$summary.artifact.sha256).ToLowerInvariant()
-            if ($actualHash -ne $expectedHash) { throw "DMG SHA-256 mismatch for $platform" }
-            if ($dmgs[0].Length -ne [int64]$summary.artifact.sizeBytes) { throw "DMG size mismatch for $platform" }
-            $results += [pscustomobject]@{
-              platform = $platform
-              executionMode = $summary.executionMode
-              nativeIntelHardwareValidated = $summary.nativeIntelHardwareValidated
-              name = $dmgs[0].Name
-              sizeBytes = $dmgs[0].Length
-              sha256 = $actualHash.ToUpperInvariant()
-              validationPass = $summary.dynamicValidation.pass
+          $progress = @()
+          try {
+            $results = @()
+            foreach ($platform in @('macos-arm64', 'macos-x64')) {
+              $progress += "PLATFORM=$platform"
+              $dirs = @(Get-ChildItem -LiteralPath downloaded -Directory | Where-Object { $_.Name -like "$platform-*" })
+              $progress += "DIRS=$($dirs.Count): $($dirs.Name -join ',')"
+              if ($dirs.Count -ne 1) { throw "Expected one artifact directory for $platform, found $($dirs.Count)" }
+              $summaryPath = Join-Path $dirs[0].FullName "$platform-summary.json"
+              $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+              $progress += "SUMMARY pass=$($summary.pass) jobStatus=$($summary.jobStatus) nativeIntel=$($summary.nativeIntelHardwareValidated)"
+              $progress += "EXPECTED_ARTIFACT=$($summary.artifact | ConvertTo-Json -Compress)"
+              if ($summary.pass -ne $true -or $summary.jobStatus -ne 'success') { throw "$platform did not pass native validation" }
+              if ($platform -eq 'macos-x64' -and $summary.nativeIntelHardwareValidated -ne $true) { throw 'Intel hardware validation marker is missing' }
+              $dmgs = @(Get-ChildItem -LiteralPath $dirs[0].FullName -File -Filter '*.dmg')
+              $progress += "DMGS=$($dmgs.Count): $($dmgs.Name -join ',')"
+              if ($dmgs.Count -ne 1) { throw "Expected one DMG for $platform, found $($dmgs.Count)" }
+              $actualHash = (Get-FileHash -LiteralPath $dmgs[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              $expectedHash = ([string]$summary.artifact.sha256).ToLowerInvariant()
+              $progress += "HASH actual=$actualHash expected=$expectedHash"
+              $progress += "SIZE actual=$($dmgs[0].Length) expected=$($summary.artifact.sizeBytes)"
+              if ($actualHash -ne $expectedHash) { throw "DMG SHA-256 mismatch for $platform" }
+              if ($dmgs[0].Length -ne [int64]$summary.artifact.sizeBytes) { throw "DMG size mismatch for $platform" }
+              $results += [pscustomobject]@{
+                platform = $platform
+                executionMode = $summary.executionMode
+                nativeIntelHardwareValidated = $summary.nativeIntelHardwareValidated
+                name = $dmgs[0].Name
+                sizeBytes = $dmgs[0].Length
+                sha256 = $actualHash.ToUpperInvariant()
+                validationPass = $summary.dynamicValidation.pass
+              }
             }
+            $manifest = [ordered]@{ runId = $env:RUN_ID; sourceCommit = $env:TARGET_COMMIT; results = $results }
+            [IO.File]::WriteAllText("$PWD/release-manifest.json", ($manifest | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+            $notes = @(
+              "Source run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID",
+              '',
+              'Both packages passed native GitHub-hosted macOS validation and post-build DMG hash verification.',
+              'Apple Silicon: macos-15 / arm64. Intel: macos-15-intel / x86_64; no Rosetta substitution.',
+              'Prerelease validation evidence only: Apple Developer ID signing and notarization are not complete.',
+              ''
+            )
+            foreach ($result in $results) { $notes += "$($result.platform): $($result.sha256)  $($result.name)" }
+            [IO.File]::WriteAllLines("$PWD/release-notes.md", $notes, [Text.UTF8Encoding]::new($false))
+          } catch {
+            $progress += "ERROR=$($_ | Out-String)"
+            throw
+          } finally {
+            [IO.File]::WriteAllLines("$PWD/verification-progress.log", $progress, [Text.UTF8Encoding]::new($false))
+            $inventory = @(Get-ChildItem -LiteralPath downloaded -Recurse -File -ErrorAction SilentlyContinue | Select-Object FullName,Length)
+            [IO.File]::WriteAllText("$PWD/download-inventory.json", ($inventory | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
           }
-          $manifest = [ordered]@{ runId = $env:RUN_ID; sourceCommit = $env:TARGET_COMMIT; results = $results }
-          [IO.File]::WriteAllText("$PWD/release-manifest.json", ($manifest | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
-          $notes = @(
-            "Source run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID",
-            '',
-            'Both packages passed native GitHub-hosted macOS validation and post-build DMG hash verification.',
-            'Apple Silicon: macos-15 / arm64. Intel: macos-15-intel / x86_64; no Rosetta substitution.',
-            'Prerelease validation evidence only: Apple Developer ID signing and notarization are not complete.',
-            ''
-          )
-          foreach ($result in $results) { $notes += "$($result.platform): $($result.sha256)  $($result.name)" }
-          [IO.File]::WriteAllLines("$PWD/release-notes.md", $notes, [Text.UTF8Encoding]::new($false))
+
+      - name: Publish verification diagnostic without installers on failure
+        if: failure()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @()
+          foreach ($path in @('verification-progress.log', 'download-inventory.json')) {
+            if (Test-Path -LiteralPath $path) { $files += "$PWD/$path" }
+          }
+          $files += @(Get-ChildItem -LiteralPath downloaded -Recurse -File -Filter '*-summary.json' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) { throw 'No diagnostic files were produced' }
+          & gh release create "$env:RELEASE_TAG-diagnostic" @files --repo $env:GITHUB_REPOSITORY --target $env:TARGET_COMMIT --prerelease --title 'macOS verification diagnostic · no installers' --notes 'Verification failed. This diagnostic release intentionally contains no DMG installers.'
+          if ($LASTEXITCODE -ne 0) { throw "Diagnostic release failed: $LASTEXITCODE" }
 
       - name: Publish prerelease with both DMGs and evidence
         shell: pwsh
