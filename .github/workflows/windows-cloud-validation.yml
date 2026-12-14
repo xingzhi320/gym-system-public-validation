@@ -70,6 +70,50 @@ jobs:
             "===== $($log.FullName) =====" | Add-Content -LiteralPath $cloudLog
             Get-Content -LiteralPath $log.FullName -Tail 200 | Add-Content -LiteralPath $cloudLog
           }
+          $latestSetup = Get-ChildItem -LiteralPath "$PWD/evidence" -Recurse -File -Filter 'setup.log' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if ($null -ne $latestSetup) {
+            $installRoot = $latestSetup.Directory.FullName
+            $javaBin = Join-Path $installRoot 'runtime\jre\bin'
+            "===== bundled Java runtime diagnostics =====" | Add-Content -LiteralPath $cloudLog
+            "Install root: $installRoot" | Add-Content -LiteralPath $cloudLog
+            Get-ChildItem -LiteralPath $javaBin -File -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -match '^(java|jli|vcruntime|msvcp)' } |
+              Select-Object Name,Length,LastWriteTime | Format-Table -AutoSize | Out-String |
+              Add-Content -LiteralPath $cloudLog
+            foreach ($name in @('java.exe','java.dll','jli.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')) {
+              $file = Join-Path $javaBin $name
+              if (Test-Path -LiteralPath $file) {
+                $item = Get-Item -LiteralPath $file
+                $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+                "$name length=$($item.Length) sha256=$hash" | Add-Content -LiteralPath $cloudLog
+              } else {
+                "$name MISSING" | Add-Content -LiteralPath $cloudLog
+              }
+            }
+            $savedPath = $env:PATH
+            $savedJavaHome = $env:JAVA_HOME
+            try {
+              $env:PATH = "$env:WINDIR\System32;$env:WINDIR\System32\WindowsPowerShell\v1.0"
+              $env:JAVA_HOME = ''
+              '--- java -version from repository working directory ---' | Add-Content -LiteralPath $cloudLog
+              & (Join-Path $javaBin 'java.exe') -version 2>&1 | Out-String | Add-Content -LiteralPath $cloudLog
+              "exit=$LASTEXITCODE" | Add-Content -LiteralPath $cloudLog
+              '--- java -version with bundled bin as working directory ---' | Add-Content -LiteralPath $cloudLog
+              Push-Location -LiteralPath $javaBin
+              try {
+                & '.\java.exe' -version 2>&1 | Out-String | Add-Content -LiteralPath $cloudLog
+                "exit=$LASTEXITCODE" | Add-Content -LiteralPath $cloudLog
+              } finally {
+                Pop-Location
+              }
+            } catch {
+              "Java diagnostic error: $($_.Exception.Message)" | Add-Content -LiteralPath $cloudLog
+            } finally {
+              $env:PATH = $savedPath
+              $env:JAVA_HOME = $savedJavaHome
+            }
+          }
 
       - name: Collect machine-readable result
         if: always()
@@ -105,7 +149,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Publish validation release
+      - name: Publish private validation release
         if: always()
         shell: pwsh
         env:
