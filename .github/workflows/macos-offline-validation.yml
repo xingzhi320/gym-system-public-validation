@@ -16,9 +16,9 @@ permissions:
   actions: read
 
 env:
-  SOURCE_URL: https://aka.doubaocdn.com/s/Pj8KkvZebe
-  SOURCE_SHA256: 48F557B1C1BE3B5F26F82E0F9344AF4A9CC7E702B41EED265E45C082F6499FE2
-  SOURCE_BYTES: '85494003'
+  SOURCE_URL: https://aka.doubaocdn.com/s/J9LCScQT74
+  SOURCE_SHA256: 867C0FBCA4A3032DAA5E14C3EEA32E3E23A2C59353734C62AC37981A0B6498A4
+  SOURCE_BYTES: '85248151'
 
 jobs:
   validate:
@@ -127,7 +127,7 @@ jobs:
           result = {
               'pass': passed,
               'jobStatus': os.environ['JOB_STATUS'],
-              'platform': platform,
+              'platform': os.environ['PLATFORM'],
               'executionMode': os.environ['EXECUTION_MODE'],
               'nativeIntelHardwareValidated': platform == 'macos-x64' and passed,
               'dynamicValidation': validation,
