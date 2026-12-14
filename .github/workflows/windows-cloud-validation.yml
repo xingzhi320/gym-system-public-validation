@@ -1,0 +1,134 @@
+name: Windows cloud offline validation
+
+on:
+  create:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-cloud-validation.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  INSTALLER_URL: https://aka.doubaocdn.com/s/mFRvIAGu9Y
+  INSTALLER_SHA256: FCB0307D34A4FBE2512FEF5E4783A921A279397B5441FF052821330E85DB9B99
+  VALIDATOR_URL: https://aka.doubaocdn.com/s/u3F9yXhgR1
+  VALIDATOR_SHA256: DA9A69CE19F8895199BCDC9F8FE17AE64A54CEB6ADA7859A3E4A6D6FA7955F50
+
+jobs:
+  validate:
+    if: ${{ github.event_name != 'create' || startsWith(github.ref_name, 'ci/validate-') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-server-2022
+            runner: windows-2022
+          - platform: windows-server-2025
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download installer and validator with SHA-256 verification
+        shell: pwsh
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Start-Transcript -LiteralPath "$env:PLATFORM-download.log" -Force
+          Invoke-WebRequest -Uri $env:INSTALLER_URL -OutFile 'GymSystem-Windows-x64-Offline.exe'
+          Invoke-WebRequest -Uri $env:VALIDATOR_URL -OutFile 'validate_windows_offline.ps1'
+          $installerHash = (Get-FileHash -LiteralPath 'GymSystem-Windows-x64-Offline.exe' -Algorithm SHA256).Hash
+          $validatorHash = (Get-FileHash -LiteralPath 'validate_windows_offline.ps1' -Algorithm SHA256).Hash
+          if ($installerHash -ne $env:INSTALLER_SHA256) { throw 'Installer SHA-256 mismatch' }
+          if ($validatorHash -ne $env:VALIDATOR_SHA256) { throw 'Validator SHA-256 mismatch' }
+          Get-ComputerInfo | Select-Object OsName,OsVersion,OsBuildNumber,OsArchitecture | Format-List
+          Stop-Transcript
+
+      - name: Execute isolated offline installation lifecycle validation
+        shell: pwsh
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./validate_windows_offline.ps1 -InstallerPath "$PWD/GymSystem-Windows-x64-Offline.exe" -EvidenceRoot "$PWD/evidence" *>&1 | Tee-Object -FilePath "$env:PLATFORM-cloud-validation.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Append installer diagnostics
+        if: always()
+        shell: pwsh
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          $cloudLog = "$env:PLATFORM-cloud-validation.log"
+          foreach ($log in Get-ChildItem -LiteralPath "$PWD/evidence" -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('install.log', 'setup.log') }) {
+            "===== $($log.FullName) =====" | Add-Content -LiteralPath $cloudLog
+            Get-Content -LiteralPath $log.FullName -Tail 200 | Add-Content -LiteralPath $cloudLog
+          }
+
+      - name: Collect machine-readable result
+        if: always()
+        shell: pwsh
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          $reportPath = "$PWD/evidence/windows-validation.json"
+          $report = if (Test-Path -LiteralPath $reportPath) { Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json } else { $null }
+          $summary = [ordered]@{
+            pass = ($env:JOB_STATUS -eq 'success' -and $null -ne $report -and $report.pass -eq $true)
+            jobStatus = $env:JOB_STATUS
+            platform = $env:PLATFORM
+            notes = 'Clean GitHub-hosted Windows Server runner. This is additional cross-machine evidence, not a claim of native Windows 10 desktop validation.'
+            dynamicValidation = $report
+          }
+          [IO.File]::WriteAllText("$PWD/$env:PLATFORM-summary.json", ($summary | ConvertTo-Json -Depth 12), (New-Object Text.UTF8Encoding($false)))
+
+      - name: Upload Actions artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}-${{ github.sha }}
+          path: |
+            ${{ matrix.platform }}-summary.json
+            ${{ matrix.platform }}-download.log
+            ${{ matrix.platform }}-cloud-validation.log
+            evidence/windows-validation.json
+            evidence/windows-validation.log
+            evidence/**/install.log
+            evidence/**/setup.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Publish validation release
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ matrix.platform }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          $shortSha = $env:GITHUB_SHA.Substring(0, 12)
+          $tag = "windows-$env:PLATFORM-$shortSha"
+          $files = @("$env:PLATFORM-summary.json")
+          foreach ($log in Get-ChildItem -LiteralPath "$PWD/evidence" -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('install.log', 'setup.log') }) {
+            $files += $log.FullName
+          }
+          foreach ($path in @("$env:PLATFORM-download.log", "$env:PLATFORM-cloud-validation.log", 'evidence/windows-validation.json', 'evidence/windows-validation.log')) {
+            if (Test-Path -LiteralPath $path) { $files += $path }
+          }
+          $notes = @("Clean GitHub-hosted $env:PLATFORM runner.", '', "Job status: $env:JOB_STATUS", '', 'This is not native Windows 10 desktop evidence.', '')
+          foreach ($path in @("$env:PLATFORM-download.log", "$env:PLATFORM-cloud-validation.log")) {
+            if (Test-Path -LiteralPath $path) {
+              $text = Get-Content -LiteralPath $path -Raw
+              if ($text.Length -gt 50000) { $text = $text.Substring($text.Length - 50000) }
+              $notes += "## $path`n`n``````text`n$text`n``````"
+            }
+          }
+          [IO.File]::WriteAllLines("$PWD/release-notes.md", $notes, (New-Object Text.UTF8Encoding($false)))
+          & gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "$env:PLATFORM · $env:JOB_STATUS" --notes-file release-notes.md
