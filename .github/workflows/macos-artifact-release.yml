@@ -84,23 +84,11 @@ jobs:
             [IO.File]::WriteAllLines("$PWD/verification-progress.log", $progress, [Text.UTF8Encoding]::new($false))
             $inventory = @(Get-ChildItem -LiteralPath downloaded -Recurse -File -ErrorAction SilentlyContinue | Select-Object FullName,Length)
             [IO.File]::WriteAllText("$PWD/download-inventory.json", ($inventory | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+            foreach ($line in $progress) {
+              $escaped = $line.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Host "::notice title=macOS verification::$escaped"
+            }
           }
-
-      - name: Publish verification diagnostic without installers on failure
-        if: failure()
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $files = @()
-          foreach ($path in @('verification-progress.log', 'download-inventory.json')) {
-            if (Test-Path -LiteralPath $path) { $files += "$PWD/$path" }
-          }
-          $files += @(Get-ChildItem -LiteralPath downloaded -Recurse -File -Filter '*-summary.json' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-          if ($files.Count -eq 0) { throw 'No diagnostic files were produced' }
-          & gh release create "$env:RELEASE_TAG-diagnostic" @files --repo $env:GITHUB_REPOSITORY --target $env:TARGET_COMMIT --prerelease --title 'macOS verification diagnostic · no installers' --notes 'Verification failed. This diagnostic release intentionally contains no DMG installers.'
-          if ($LASTEXITCODE -ne 0) { throw "Diagnostic release failed: $LASTEXITCODE" }
 
       - name: Publish prerelease with both DMGs and evidence
         shell: pwsh
