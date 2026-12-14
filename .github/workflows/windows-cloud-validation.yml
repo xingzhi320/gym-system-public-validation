@@ -65,7 +65,7 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
-          $cloudLog = "$env:PLATFORM-cloud-validation.log"
+          $cloudLog = "$PWD/$env:PLATFORM-cloud-validation.log"
           foreach ($log in Get-ChildItem -LiteralPath "$PWD/evidence" -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('install.log', 'setup.log') }) {
             "===== $($log.FullName) =====" | Add-Content -LiteralPath $cloudLog
             Get-Content -LiteralPath $log.FullName -Tail 200 | Add-Content -LiteralPath $cloudLog
@@ -107,6 +107,13 @@ jobs:
               } finally {
                 Pop-Location
               }
+              '--- java -version through ASCII-only junction ---' | Add-Content -LiteralPath $cloudLog
+              $asciiLink = Join-Path $PWD 'java-runtime-ascii'
+              if (-not (Test-Path -LiteralPath $asciiLink)) {
+                New-Item -ItemType Junction -Path $asciiLink -Target (Join-Path $installRoot 'runtime\jre') | Out-Null
+              }
+              & (Join-Path $asciiLink 'bin\java.exe') -version 2>&1 | Out-String | Add-Content -LiteralPath $cloudLog
+              "exit=$LASTEXITCODE" | Add-Content -LiteralPath $cloudLog
             } catch {
               "Java diagnostic error: $($_.Exception.Message)" | Add-Content -LiteralPath $cloudLog
             } finally {
