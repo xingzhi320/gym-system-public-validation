@@ -1,0 +1,181 @@
+name: macOS offline package validation
+
+on:
+  create:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/macos-offline-validation.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  SOURCE_URL: https://aka.doubaocdn.com/s/Pj8KkvZebe
+  SOURCE_SHA256: 48F557B1C1BE3B5F26F82E0F9344AF4A9CC7E702B41EED265E45C082F6499FE2
+  SOURCE_BYTES: '85494003'
+
+jobs:
+  validate:
+    if: ${{ github.event_name != 'create' || startsWith(github.ref_name, 'ci/validate-') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-15
+            expected_arch: arm64
+            execution_mode: native-apple-silicon
+          - platform: macos-x64
+            runner: macos-15-intel
+            expected_arch: x86_64
+            execution_mode: native-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download sanitized binary payload and verify SHA-256
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          {
+            curl -fL --retry 4 --retry-delay 3 --connect-timeout 30 "$SOURCE_URL" -o source.tar.gz
+            printf '%s  %s\n' "$SOURCE_SHA256" source.tar.gz | shasum -a 256 -c -
+            test "$(stat -f%z source.tar.gz)" = "$SOURCE_BYTES"
+            tar -xzf source.tar.gz
+            test ! -e gym-system/backend/data/gymdb.mv.db
+            test ! -e runlog/member_token.json
+            if find gym-system -type f \( -name '*.java' -o -name '*.vue' -o -name '*.ts' -o -name '*.tsx' \) | grep -q .; then
+              echo 'Source files are forbidden in the public CI payload' >&2
+              exit 1
+            fi
+          } 2>&1 | tee "$PLATFORM-download.log"
+
+      - name: Build and execute macOS offline validation
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          EXPECTED_ARCH: ${{ matrix.expected_arch }}
+          EXECUTION_MODE: ${{ matrix.execution_mode }}
+        run: |
+          set -euo pipefail
+          {
+            printf 'HOST='; sw_vers
+            printf 'UNAME_ARCH='; uname -m
+            printf 'EXECUTION_MODE=%s\n' "$EXECUTION_MODE"
+            [[ "$(uname -m)" == "$EXPECTED_ARCH" ]]
+            bash gym-system/launcher/crossplatform/build_unix.sh --platform "$PLATFORM"
+            APP="$PWD/release/crossplatform/$PLATFORM/GymSystem.app"
+            ROOT="$APP/Contents/Resources/app"
+            DMGS=(release/crossplatform/$PLATFORM/*.dmg)
+            DMG=${DMGS[0]}
+            test -f "$DMG"
+            lipo -info "$ROOT/runtime/jre/bin/java"
+            lipo -info "$ROOT/runtime/node22/bin/node"
+            lipo -info "$ROOT/runtime/jre/bin/java" | grep -F "$EXPECTED_ARCH"
+            lipo -info "$ROOT/runtime/node22/bin/node" | grep -F "$EXPECTED_ARCH"
+            plutil -lint "$APP/Contents/Info.plist"
+            codesign --verify --deep --strict --verbose=2 "$APP"
+            bash "$ROOT/lib/validate_unix.sh" --root "$ROOT" --report "$PWD/$PLATFORM-validation.json"
+            MOUNT=$(mktemp -d /tmp/gym-dmg.XXXXXX)
+            hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MOUNT"
+            "$MOUNT/GymSystem.app/Contents/Resources/app/gym-launcher.sh" diagnose
+            hdiutil detach "$MOUNT"
+            "$APP/Contents/MacOS/GymLauncher" >"$PWD/$PLATFORM-gui.log" 2>&1 &
+            GUI_PID=$!
+            GUI_OK=false
+            for ((i=0; i<30; i++)); do
+              if kill -0 "$GUI_PID" >/dev/null 2>&1 && pgrep -f "$APP/Contents/Resources/app/lib/gym-launcher.jar" >/dev/null 2>&1; then GUI_OK=true; break; fi
+              sleep 1
+            done
+            [[ "$GUI_OK" == true ]]
+            printf 'APP_BUNDLE_EXECUTABLE_LAUNCH=PASS\n'
+            kill -TERM "$GUI_PID" >/dev/null 2>&1 || true
+            wait "$GUI_PID" >/dev/null 2>&1 || true
+            shasum -a 256 "$DMG"
+            stat -f 'DMG_SIZE_BYTES=%z' "$DMG"
+          } 2>&1 | tee "$PLATFORM-build-validation.log"
+
+      - name: Collect machine-readable result
+        if: always()
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          EXECUTION_MODE: ${{ matrix.execution_mode }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          python3 - <<'PY'
+          import glob, hashlib, json, os, pathlib
+          platform = os.environ['PLATFORM']
+          validation_path = pathlib.Path(f'{platform}-validation.json')
+          validation = json.loads(validation_path.read_text()) if validation_path.exists() else {}
+          dmgs = glob.glob(f'release/crossplatform/{platform}/*.dmg')
+          artifact = None
+          if dmgs:
+              p = pathlib.Path(dmgs[0])
+              h = hashlib.sha256()
+              with p.open('rb') as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b''):
+                      h.update(chunk)
+              artifact = {'name': p.name, 'sizeBytes': p.stat().st_size, 'sha256': h.hexdigest()}
+          passed = os.environ['JOB_STATUS'] == 'success' and validation.get('pass') is True
+          result = {
+              'pass': passed,
+              'jobStatus': os.environ['JOB_STATUS'],
+              'platform': platform,
+              'executionMode': os.environ['EXECUTION_MODE'],
+              'nativeIntelHardwareValidated': platform == 'macos-x64' and passed,
+              'dynamicValidation': validation,
+              'artifact': artifact,
+              'notes': 'Native Intel GitHub-hosted macos-15-intel runner; no Rosetta emulation.' if platform == 'macos-x64' else 'Native Apple Silicon GitHub-hosted runner.'
+          }
+          pathlib.Path(f'{platform}-summary.json').write_text(json.dumps(result, indent=2, ensure_ascii=False))
+          PY
+
+      - name: Upload Actions artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}-${{ github.sha }}
+          path: |
+            ${{ matrix.platform }}-summary.json
+            ${{ matrix.platform }}-validation.json
+            ${{ matrix.platform }}-download.log
+            ${{ matrix.platform }}-build-validation.log
+            ${{ matrix.platform }}-gui.log
+            release/crossplatform/${{ matrix.platform }}/*.dmg
+            release/crossplatform/${{ matrix.platform }}/*.sha256
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Publish validation release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ matrix.platform }}
+          EXECUTION_MODE: ${{ matrix.execution_mode }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -uo pipefail
+          TAG="macos-${PLATFORM}-${GITHUB_SHA::12}"
+          FILES=("$PLATFORM-summary.json")
+          for log in "$PLATFORM-download.log" "$PLATFORM-validation.json" "$PLATFORM-build-validation.log" "$PLATFORM-gui.log"; do
+            [[ ! -f "$log" ]] || FILES+=("$log")
+          done
+          for artifact in "release/crossplatform/$PLATFORM"/*.dmg "release/crossplatform/$PLATFORM"/*.sha256; do
+            [[ ! -f "$artifact" ]] || FILES+=("$artifact")
+          done
+          NOTES="$PLATFORM-release-notes.md"
+          {
+            printf 'Execution mode: %s.\n\n' "$EXECUTION_MODE"
+            printf 'Job status: %s\n\n' "$JOB_STATUS"
+            for log in "$PLATFORM-download.log" "$PLATFORM-build-validation.log" "$PLATFORM-gui.log"; do
+              if [[ -f "$log" ]]; then
+                printf '## %s\n\n```text\n' "$log"
+                tail -c 50000 "$log"
+                printf '\n```\n\n'
+              fi
+            done
+          } > "$NOTES"
+          gh release create "$TAG" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$PLATFORM · $JOB_STATUS" --notes-file "$NOTES"
