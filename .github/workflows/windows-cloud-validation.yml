@@ -41,8 +41,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
           Start-Transcript -LiteralPath "$env:PLATFORM-download.log" -Force
-          Invoke-WebRequest -Uri $env:INSTALLER_URL -OutFile 'GymSystem-Windows-x64-Offline.exe'
-          Invoke-WebRequest -Uri $env:VALIDATOR_URL -OutFile 'validate_windows_offline.ps1'
+          & curl.exe -fL --retry 8 --retry-all-errors --retry-delay 3 --connect-timeout 20 --speed-time 45 --speed-limit 1024 --max-time 900 $env:INSTALLER_URL -o 'GymSystem-Windows-x64-Offline.exe'
+          if ($LASTEXITCODE -ne 0) { throw "Installer download failed with exit code $LASTEXITCODE" }
+          & curl.exe -fL --retry 8 --retry-all-errors --retry-delay 3 --connect-timeout 20 --speed-time 45 --speed-limit 1024 --max-time 120 $env:VALIDATOR_URL -o 'validate_windows_offline.ps1'
+          if ($LASTEXITCODE -ne 0) { throw "Validator download failed with exit code $LASTEXITCODE" }
           $installerHash = (Get-FileHash -LiteralPath 'GymSystem-Windows-x64-Offline.exe' -Algorithm SHA256).Hash
           $validatorHash = (Get-FileHash -LiteralPath 'validate_windows_offline.ps1' -Algorithm SHA256).Hash
           if ($installerHash -ne $env:INSTALLER_SHA256) { throw 'Installer SHA-256 mismatch' }
